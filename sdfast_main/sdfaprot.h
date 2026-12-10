@@ -22,7 +22,6 @@
 extern CC_C int main(int argc, char* argv[]);
 extern CC_C int openaux(FILE** dynbF, char* dynname, int auxno);
 extern CC_C void auxnoname(int auxno, char* origname, int sz, char* auxname);
-extern CC_C void sd_check_for_interrupt(void );
 extern CC_C void kane_mm_decls(FILE* F);
 extern CC_C int COMPUTE_kane_mm(FILE* mainF, char* rouvar, int maxaux, char* dynname, int* nxtaux);
 extern CC_C void ordern_mm_decls(FILE* F);
@@ -77,8 +76,8 @@ extern CC_C void COMPUTE_Fstar(FILE* F);
 extern CC_C void COMPUTE_Tstar(FILE* F);
 extern CC_C void COMPUTE_tau(FILE* F);
 extern CC_C void COMPUTE_ltau(FILE* F);
-extern CC_C void generic_kane_fs(FILE* F, int printall, expr taux, expr fstx, expr tstx, sym fs, expr fsx);
-extern CC_C void generic_ordern_fs(FILE* F, int printall, expr taux, expr fstx, expr tstx, sym fs, expr fsx);
+extern CC_C void generic_kane_fs(FILE* F, int printall, expr taux, expr fstx, expr tstx, sym fssym, expr fsx);
+extern CC_C void generic_ordern_fs(FILE* F, int printall, expr taux, expr fstx, expr tstx, sym fssym, expr fsx);
 extern CC_C void COMPUTE_fs0(FILE* F);
 extern CC_C void COMPUTE_fsmult(FILE* F, sym fk, sym tk, sym tau, sym fsmult, expr fs_expr);
 extern CC_C void COMPUTE_reaction(FILE* F);

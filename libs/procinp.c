@@ -42,8 +42,8 @@ static void
 PROCESS_QUESTION_MARKS(register SystemInfo_t *SystemInfo)
 {
     register Index_t b, i, j;
-    expr temp_x,temp_nom,mk_x,ik_x,rk_x,ri_x,pres_x;
-    expr lbtj_x,litj_x,lpres_x;
+    expr temp_x,temp_nom,mk_x,ik_x,rk_x,ri_x,pres_x = NULL;
+    expr lbtj_x,litj_x,lpres_x = NULL;
     expr conspt_x[MAXCONSPTS], consvec_x[MAXCONSVECS], conssc_x[MAXCONSSCS];
 
     /* gravity */
@@ -457,29 +457,6 @@ MAKE_PSEUDO_BODIES(register SystemInfo_t *SystemInfo)
             }
     }
 
-/*XXX this has to go */
-#ifdef NOTDEF
-    /* Generate body-oriented input file parameters renumbered to
-       match pseudobody numbering. */
-
-    /* mass */
-    SystemInfo->psMk = PERM(NEW_1dARRAY(cScalarVal, SystemInfo->s));
-    for (i = 0; i < SystemInfo->s; i++)
-        SINDX(SystemInfo->psMk, i, SystemInfo->PseudoBodies[i].Mass);
-
-    /* inertia */
-    SystemInfo->psIk = PERM(NEW_1dARRAY(cMatrixVal, SystemInfo->s));
-    for (i = 0; i < SystemInfo->s; i++)
-        SINDX(SystemInfo->psIk, i, SystemInfo->PseudoBodies[i].Inertia);
-
-    /* rk and ri */
-    SystemInfo->psRk = PERM(NEW_1dARRAY(cVectorVal, SystemInfo->s));
-    SystemInfo->psRi = PERM(NEW_1dARRAY(cVectorVal, SystemInfo->s));
-    for (i = 0; i < SystemInfo->s; i++) {
-        SINDX(SystemInfo->psRk, i, SystemInfo->PseudoBodies[i].jnt.BodyToJoint);
-        SINDX(SystemInfo->psRi, i, SystemInfo->PseudoBodies[i].jnt.InbToJoint);
-    }
-#endif
 }
 
 /* INIT_PSEUDO_BODY
@@ -559,6 +536,9 @@ static void INIT_PSEUDO_BODY(register BodyDesc_t *UserBody,
                     PseudoBody->jnt.whichaxis = whichaxis-3;
                 else 
                     PseudoBody->jnt.whichaxis = whichaxis;
+                break;
+
+            default:
                 break;
         }
     }

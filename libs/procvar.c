@@ -107,9 +107,6 @@ PROCESS_VAR(FILE                  *System,
                     }
                     lang = &ADSIM_language;
                     break;
-                case cKRCword:
-                    lang = &KRC_language;
-                    break;
                 case cCword:
                 case cANSICword:
                     lang = &ANSIC_language;
@@ -126,7 +123,7 @@ PROCESS_VAR(FILE                  *System,
                 default:
                     USER_ERR();
                     fprintf(stderr,
-                      "Sorry, %s is not yet supported as an output language.\n",
+                      "Sorry, %s is not supported as an output language.\n",
                       Str32);
                     return 0;
             }
@@ -505,6 +502,9 @@ PROCESS_VAR(FILE                  *System,
                     break;
                 case cRbearingWord:
                     jntp->JointKind = cRevBearingJoint;
+                    break;
+
+                default:
                     break;
             }
             jntp->JointDOF = JointInfo[(int)jntp->JointKind].dof;

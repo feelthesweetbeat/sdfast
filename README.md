@@ -1,34 +1,117 @@
 # sdfast
-SD/FAST open source code
 
-## WORK IN PROGRESS
+SD/FAST is a symbolic multibody dynamics program. It reads a system
+description and writes the equations of motion as source code you
+compile and link with your own driver.
 
-SD/FAST is a symbolic multibody dynamics code developed by Dan Rosenthal, Michael Hollars,
-and Michael Sherman (Sherm) at Symbolic Dynamics Inc. in the 1990s. 
+It was written by Dan Rosenthal, Michael Hollars, and Michael Sherman
+at Symbolic Dynamics in the 1990s, sold by PTC through 2025, and
+released to open source under the Apache License 2.0 in 2026. Please
+ask questions or report problems via GitHub Discussions and Issues.
 
-SD/FAST was acquired by PTC (formerly Parametric Technology Corp.) and sold by PTC until 2025. 
-PTC has generously contributed it to open source in 2026, in exchange for Sherm's promise to
-create the open source organization on GitHub and get the code working again with no need for
-security keys or paying money! The license is Apache 2.0 which is the most permissive
-(non-viral) open source license (even better than BSD or MIT in some ways).
+These instructions apply to SD/FAST 2.2. The manuals in `doc/` predate
+the behavior described here: the default language, the generated names,
+and the model header. This file matches the program as it runs now.
 
-Please use the GitHub Discussion feature for questions, or file Issues if you have requests or
-find problems. Pull requests would be greatly appreciated if you fix problems or want to make
-updates.
+## Build
 
-### Note from Sherm 20260412
+CMake 3.21 or newer and a C17 compiler:
 
-Thanks to @esba1ley for adding Mac support and @DonyDominic for a first crack at CI.
+```
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-### Note from Sherm 20260119
+If you omit `-DCMAKE_BUILD_TYPE`, single-config generators (Makefiles,
+Ninja, MinGW) use `RelWithDebInfo`. Generator and test-harness warnings
+are errors unless you pass `-DSDFAST_WARNINGS_AS_ERRORS=OFF`. Generated
+sources are not under that flag. `tests/README.md` describes the tests.
 
-Version 2.0 of open SD/FAST is posted now and still has a lot of ancient cruft. I added
-a CMakeLists.txt to get the code to build, and successfully built it on Linux and
-Windows. The old examples and a pdf of the manual are there,
-unchanged from circa 1998.
+## Usage
 
-Other than removing the security code and a few minor formatting fixups, this is SD/FAST
-B.2.9 from 1998 which is what PTC has been selling for the last 20+ years.
+```
+sdfast [options] [infile [basename]]
+```
 
-Please let me know what problems you run into. I think there may be some modernizing
-needed of the generated code, at least to avoid warnings from modern C compilers.
+`infile` is the system description (`.sd`). `basename` is the stem of
+the generated names. When you omit it, sdfast uses the input file's
+stem. With no language option the output is C:
+
+```
+sdfast model.sd
+```
+
+That writes `model_dyn.c`, `model_sar.c`, `model_info`, and
+`model_defs.h`, not the library. Fortran is selected explicitly:
+
+```
+sdfast -lfortran model.sd
+```
+
+## Options
+
+`-s` and `-d` select single or double precision. Double is the default.
+
+`-k` and `-n` select Kane's formulation or Order(N). Kane's is the
+default.
+
+`-v` prints a roadmap and statistics. `-vv` also echoes the input file.
+
+`-b` splits the dynamics file into smaller files. Those extra files are
+numbered from the dynamics name (`model_dyn01.c`, and so on).
+
+`-l` selects the output language. `c` is the default. `fortran` and
+`c++` are the other languages. `ansic`, `f`, and `cpp` are accepted
+spellings of those three. A bare `-l`, or a name sdfast does not know,
+is an error and the message lists `c`, `fortran`, and `c++` (C++ does
+not work yet though the C files will compile as C++.)
+
+`-p` sets the prefix on generated symbols. The default is `sd`, so the
+size macros are `SD_NQ`, `SD_NU`, and the rest. Two models in one
+program need two prefixes.
+
+`-g` chooses which files to write. The letters are `d` dynamics, `i`
+information, `s` analysis, `l` library, `h` header, and `e` everything
+(`d`, `i`, `s`, `l`, and `h`). There is no separate `-e` switch. The
+default, when you do not pass `-g`, is `dish`: dynamics, information,
+analysis, and the header. `l` is not in that set. `-gl` writes only the
+numeric library, and `-ge` includes it. Generate `sdlib.c` (C) or
+`sdlib.f` (Fortran) once per language and precision, and link that
+object with the model files. The header is written only for C. A
+Fortran or C++ run that does not mention `h` stays quiet and simply
+omits it. If the `-g` letters include `h`, sdfast warns that the header
+was skipped. If `h` is the only file requested, that is an error and
+nothing is written.
+
+The generated names are the same on every platform:
+
+- C: `{basename}_dyn.c`, `{basename}_sar.c`, `{basename}_info`,
+  `{basename}_defs.h`, and `{prefix}lib.c` when the library is
+  requested
+- Fortran: the same stems with `.f` (`{basename}_dyn.f`,
+  `{basename}_sar.f`, `{prefix}lib.f`) and no header
+- C++: `{basename}_dyn.cpp`, `{basename}_sar.cpp`, `{prefix}lib.cpp`,
+  and no header
+
+`{basename}_defs.h` declares the dynamics and analysis routines, the
+user routines this model calls, and the public library routines. It
+`#define`s the model sizes (`SD_NQ`, `SD_NU`, `SD_NBOD`, `SD_NC`,
+`SD_NUSERC`, `SD_NPRESC`, and the other counts from the information
+file). `-s` uses `float`; the default uses `double`. The dynamics file,
+the analysis file, and any `-b` pieces include the header. The library
+file does not, and there is no `{prefix}lib.h`.
+
+An input file may say `language = c`, `language = fortran`, or
+`language = c++` before any body. A `-l` option overrides that, and
+sdfast prints a warning. With neither, the language is C.
+
+## Examples and tests
+
+`examples/c` has the C sphere and four-bar drivers. `examples/fortran`
+is the Fortran tutorial set; its notes pass `-lfortran`.
+`examples/cpp` is a C++ pendulum driver. `tests/README.md` describes
+the regression tests.
+
+Object files are `.obj` with MSVC and `.o` with gcc and clang,
+including MinGW.

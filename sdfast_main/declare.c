@@ -59,8 +59,6 @@ void declare_sdginput_vars(FILE *F,
         "mfrcflg", "roustate",
         "vpkflg", "inerflg", "mmflg", "mmlduflg", "wwflg",
         "ltauflg", "fs0flg", 
-        "ii",       /* Naughty variable for secure applications.          */
-                    /* ii is the magic no passed to sdstate.                  */
         "mmap",
         "gravq", "mkq", "ikq", "pinq", "rkq", "riq", "presq", "stabvelq", 
         "stabposq", 
@@ -88,7 +86,6 @@ void declare_sdginput_vars(FILE *F,
           VT_DUP,                         "wwflg",
           VT_DUP,                         "ltauflg",
           VT_DUP,                         "fs0flg",
-          VT_DUP,                         "ii",
           VT_USER, &SysI.type_IntArr_s,   "mmap",
           0);
         declare_vars(F, decl_flags,
@@ -972,21 +969,24 @@ void do_common(FILE *F,
 
     if (more == 0)
         efprintf(F,"common/%@A%s/ ",sname);
-    while(nm = *vnames++) 
+    while ((nm = *vnames++)) {
         if (more)
             efprintf(F,",%s", nm);
         else {
             efprintf(F,"%s", nm);
             more = 1;
         }
-    if (cond)
-        while(nm = *condvnames++) 
+    }
+    if (cond) {
+        while ((nm = *condvnames++)) {
             if (more)
                 efprintf(F,",%s", nm);
             else {
                 efprintf(F,"%s", nm);
                 more = 1;
             }
+        }
+    }
 }
 
 /*
@@ -1003,9 +1003,9 @@ void do_defines(FILE *F,
            char *condvnames[])
 {
     char *nm;
-    while(nm = *vnames++) 
+    while ((nm = *vnames++))
         efprintf(F,"#define %s (%@A%s.%s_)\n", nm, sname, nm);
     if (cond)
-        while(nm = *condvnames++) 
+        while ((nm = *condvnames++))
             efprintf(F,"#define %s (%@A%s.%s_)\n", nm, sname, nm);
 }

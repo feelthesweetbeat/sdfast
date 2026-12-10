@@ -12,13 +12,13 @@
  * limitations under the License.
  */
 
-#ifdef THINK_C
-#include <Storage.h>
-#endif
 #include "calc.h"
 #include "language.h"
 #include "decl.h"
 #include "calcprot.h"
+
+FILE* model_header = NULL;
+int proto_only = 0;
 
 static char *
 skip_decl(unsigned    vtype,
@@ -58,6 +58,7 @@ declare_sym(unsigned vtype,
 
 pSym newsym(SymbolKind_t kind)
 {
+    (void)kind;
     /* maybe someday bother with variant allocation (for 8 bytes?) */
     pSym S;
 
@@ -251,10 +252,10 @@ packvar(unsigned vtype, ...)
 
     if (vtype & VT_ARRAY) {
         uintptr_t *dimp = pvar->pv_dimu.ut_dim;
-        while (*dimp++ = va_arg(argptr, unsigned));
+        while ((*dimp++ = va_arg(argptr, unsigned)));
     } else if (vtype & VT_SARRAY) {
         char **sdimp = pvar->pv_dimu.ut_sdim;
-        while (*sdimp++ = va_arg(argptr, char *));
+        while ((*sdimp++ = va_arg(argptr, char *)));
     }
 
     if (vtype & VT_DSYM)
@@ -266,7 +267,7 @@ packvar(unsigned vtype, ...)
 }
 
 static void
-free_packedvars( )
+free_packedvars(void)
 {
     register packedvar_t *pvar;
 
@@ -297,16 +298,6 @@ GETPVAR(va_list      *argptr,
 /* These functions either return a field from the already-loaded packed
  * variable pvar, or they use the next vararg as the field.
  */
-#ifdef NOTDEF
-static unsigned
-VARTYPE(va_list     *argptr,
-        unsigned    decl_flags,
-        packedvar_t *pvar)
-{
-    return decl_flags & DECL_PACKED ? pvar->pv_flags
-                                    : va_arg(*argptr, unsigned);
-}
-#endif
 
 static char*
 VARNAME(va_list     *argptr,
@@ -368,7 +359,7 @@ declare_vars(FILE *F, unsigned decl_flags, ...)
 {
     va_list argptr;
     unsigned first_vtype;
-    unsigned num_suffix = -1;
+    unsigned num_suffix = (unsigned)-1;
     packedvar_t *pvar = NULL;
 
     va_start(argptr, decl_flags);
@@ -413,16 +404,50 @@ VT_PAUSE may not be used.  decl_flags may specify:
 The proc_name is output preceded by the external name prefix.
 */
 
+static void declare_proc_va(FILE* F, unsigned decl_flags, va_list* argptr);
+
 /*VARARGS*/
 void 
 declare_proc(FILE *F, unsigned decl_flags, ...)
 {
     va_list     argptr;
-    unsigned    vtype, ftype;
-    char        *pname;
-    packedvar_t *pvar = NULL;
+
+    if (proto_only)
+        decl_flags |= DECL_FORWARD;
+
+    /* Languages that list types in the argument list share one formatter
+     * for the definition and, when a model header is open, its prototype.
+     * Type-2 languages (Pascal, Ada) and the others keep the original
+     * path, including the va_start restart below. */
+    if (!(Lang->flags & LANG_DECL_IN_ARGLIST) ||
+        (Lang->flags & LANG_DECL2)) {
+        va_start(argptr, decl_flags);
+        goto legacy;
+    }
 
     va_start(argptr, decl_flags);
+    if ((Lang->flags & LANG_MODEL_HEADER) &&
+        model_header && model_header != F && !(decl_flags & DECL_FORWARD)) {
+        va_list copy;
+        int saved_lev = lexlev;
+
+        /* Header prototypes stay at column 0 even if the definition
+         * is emitted from inside an indented block. */
+        lexlev = 0;
+        va_copy(copy, argptr);
+        declare_proc_va(model_header, decl_flags | DECL_FORWARD, &copy);
+        va_end(copy);
+        lexlev = saved_lev;
+    }
+    declare_proc_va(F, decl_flags, &argptr);
+    va_end(argptr);
+    return;
+
+legacy:
+    {
+    unsigned    vtype, ftype = 0;
+    char        *pname;
+    packedvar_t *pvar = NULL;
     if (Lang == &ADSIM_language)
         Lang = &ADSIM_language_decl;  /* special mode for commented out decls */
 
@@ -471,14 +496,14 @@ declare_proc(FILE *F, unsigned decl_flags, ...)
                     fprintf(stderr, "declare_proc: bad type %#x\n", vtype);
                     abort();
                 }
-                if (vtype & VT_COND && !VARCOND(&argptr, decl_flags, pvar) ||
-                  skip && (vtype & VT_BASETYPE) == VT_DUP) {
+                if ((vtype & VT_COND && !VARCOND(&argptr, decl_flags, pvar)) ||
+                  (skip && (vtype & VT_BASETYPE) == VT_DUP)) {
                     (void) skip_decl(vtype, &argptr, pvar, decl_flags);
                     if ((vtype & VT_BASETYPE) != VT_DUP)
                         skip = 1;
                 } else {
                     skip = 0;
-                    if (name = skip_decl(vtype, &argptr, pvar, decl_flags)) {
+                    if ((name = skip_decl(vtype, &argptr, pvar, decl_flags))) {
                         if (!first_name)
                             efprintf(F, ",");
                         else
@@ -533,6 +558,78 @@ declare_proc(FILE *F, unsigned decl_flags, ...)
     if (decl_flags & DECL_PACKED)
         free_packedvars();
     va_end(argptr);
+    }
+}
+
+/* ANSI C half of declare_proc. The signature text comes from
+ * do_declare_vars1, the same routine that writes the definition. */
+static void declare_proc_va(FILE* F, unsigned decl_flags, va_list* argptr)
+{
+    unsigned    vtype, ftype = 0;
+    char*       pname;
+    packedvar_t* pvar = NULL;
+
+    if (Lang == &ADSIM_language)
+        Lang = &ADSIM_language_decl;
+
+    if (decl_flags & DECL_FUNCTION) {
+        ftype = va_arg(*argptr, unsigned);
+        if (Lang->flags & LANG_C_FAMILY) {
+            const char* typedec;
+            if ((ftype & VT_BASETYPE) == VT_INTEGER)
+                typedec = Lang->int_decl;
+            else if ((ftype & VT_BASETYPE) == VT_REAL)
+                typedec = gSinglePrecision ? Lang->single_decl
+                                           : Lang->double_decl;
+            else {
+                fprintf(stderr, "declare_proc: bad function type %#x\n", ftype);
+                abort();
+            }
+            if (Lang->flags & LANG_TRIM_FUNC_TYPE) {
+                char buf[64];
+                size_t n = strlen(typedec);
+                while (n > 0 && typedec[n - 1] == ' ')
+                    n--;
+                if (n >= sizeof buf)
+                    n = sizeof buf - 1;
+                memcpy(buf, typedec, n);
+                buf[n] = '\0';
+                efprintf(F, "%s", buf);
+            } else
+                efprintf(F, "%s", typedec);
+        }
+    }
+    pname = va_arg(*argptr, char*);
+    efprintf(F, "%s%@A%s%>",
+      decl_flags & DECL_FUNCTION ? Lang->func_decl : Lang->proc_decl,
+      pname);
+
+    vtype = GETPVAR(argptr, decl_flags, &pvar);
+    if (vtype) {
+        efprintf(F, "(");
+        if (Lang->flags & LANG_DECL2)
+            do_declare_vars2(F, vtype, pvar, argptr, decl_flags|DECL_PROC, 0);
+        else
+            do_declare_vars1(F, vtype, pvar, argptr, decl_flags|DECL_PROC, 0);
+        efprintf(F, ")\n");
+    } else {
+        efprintf(F, "%s", Lang->proc_noargs_decl);
+        if (!(Lang->flags & LANG_DECL2))
+            efprintf(F, "\n");
+    }
+
+    if (decl_flags & DECL_FUNCTION && Lang->flags & LANG_DECL2)
+        efprintf(F, ": ");
+    if (decl_flags & DECL_FORWARD)
+        efprintf(F, "%<%s", Lang->proc_decl_fwd);
+    else {
+        efprintf(F, "%<%s", Lang->proc_decl_end);
+    }
+
+    if (Lang == &ADSIM_language_decl)
+        Lang = &ADSIM_language;
+    if (decl_flags & DECL_PACKED)
+        free_packedvars();
 }
 
 /* declare_type(F, decl_flags, {user_type, type_declaration} ... , NULL)
@@ -594,7 +691,7 @@ declare_type(FILE *F, unsigned decl_flags, ...)
 
     if (prt && Lang == &Pascal_language)
         efprintf(F, "type\n%>");
-    while (user_type = va_arg(argptr, struct user_type *)) {
+    while ((user_type = va_arg(argptr, struct user_type *))) {
         if (!(decl_flags&DECL_NODSYM)) {
             user_type->type = va_arg(argptr, unsigned);
             if (user_type->type & VT_COND && !va_arg(argptr, unsigned)) {
@@ -878,8 +975,8 @@ do_declare_vars2(FILE        *F,
         if (next_vtype == VT_PAUSE)
             break;        /* exit in current state */
 
-        if (next_vtype & VT_COND && !VARCOND(&*argptr, decl_flags, pvar) ||
-          skip && (next_vtype & VT_BASETYPE) == VT_DUP) {
+        if ((next_vtype & VT_COND && !VARCOND(&*argptr, decl_flags, pvar)) ||
+          (skip && (next_vtype & VT_BASETYPE) == VT_DUP)) {
             (void) skip_decl(next_vtype, &*argptr, pvar, decl_flags);
             if ((next_vtype & VT_BASETYPE) != VT_DUP)
                 skip = 1;
@@ -942,20 +1039,20 @@ do_declare_vars2(FILE        *F,
                    language where the initialization is attached to
                    the declaration. */
                 if (next_vtype || 
-                    !(decl_flags & DECL_PROC)
+                    (!(decl_flags & DECL_PROC)
                       && (!(decl_flags & DECL_INIT)
-                          || (Lang->flags & LANG_SEPARATE_INIT)))
+                          || (Lang->flags & LANG_SEPARATE_INIT))))
                     efprintf(F, "%;\n");
             }
             if ((next_vtype & VT_BASETYPE) == VT_DUP)
-                vtype = next_vtype & VT_BYREF | vtype & ~VT_BYREF;
+                vtype = (next_vtype & VT_BYREF) | (vtype & ~VT_BYREF);
             else
                 vtype = next_vtype;
             if (!vtype)
                 break;
             if ((vtype & VT_BASETYPE) == VT_USER) {
                 user_type = VARUSER(&*argptr, decl_flags, pvar);
-                vtype = vtype & (VT_BYREF|VT_DSYM) | user_type->type;
+                vtype = (vtype & (VT_BYREF|VT_DSYM)) | user_type->type;
                 if (vtype & VT_SARRAY)
                     memcpy((char *)dimu.ut_sdim,(char *)user_type->dimu.ut_sdim,
                           sizeof(dimu.ut_sdim));
@@ -1025,19 +1122,19 @@ get_dims(unsigned    vtype,
     if (decl_flags & DECL_PACKED) {
         if (vtype & VT_ARRAY) {
             uintptr_t *pvdimp = pvar->pv_dimu.ut_dim;
-            while (*dimp++ = *pvdimp++);
+            while ((*dimp++ = *pvdimp++));
             dimp--;
         } else if (vtype & VT_SARRAY) {
             char **pvsdimp = pvar->pv_dimu.ut_sdim;
-            while (*sdimp++ = *pvsdimp++);
+            while ((*sdimp++ = *pvsdimp++));
             sdimp--;
         }
     } else {
         if (vtype & VT_ARRAY) {
-            while (*dimp++ = va_arg(*argptr, unsigned));
+            while ((*dimp++ = va_arg(*argptr, unsigned)));
             dimp--;
         } else if (vtype & VT_SARRAY) {
-            while (*sdimp++ = va_arg(*argptr, char *));
+            while ((*sdimp++ = va_arg(*argptr, char *)));
             sdimp--;
         }
     }

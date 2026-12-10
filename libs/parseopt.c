@@ -20,6 +20,11 @@
 
 options_t sdfast_opt;
 
+/* 1 when this run named the header (-gh, -g with an h, or -fh).
+ * The default dish set also requests a header, and that stays quiet
+ * for languages that do not write one. */
+static int genhdr_explicit;
+
 /* These are the default settings for all the options which have
  * simple defaults.
  */
@@ -28,8 +33,7 @@ options_t sdfast_optdef = {
     /*precision*/       OPT_DOUBLE,
     /*verbose*/         0,
     /*breakup*/         0,
-    /*magic_no*/        0,
-    /*language*/        &FORTRAN_language,
+    /*language*/        &ANSIC_language,
     /*prefix*/          "sd",
     /*infile*/          OPT_STRDEFAULT, /* ask user */
     /*basename*/        OPT_STRDEFAULT, /* extract from infile */
@@ -37,32 +41,35 @@ options_t sdfast_optdef = {
     /*geninfo*/         1,
     /*gensar*/          1,
     /*genlib*/          0,
+    /*genhdr*/          1,
     /*dynname*/         OPT_STRDEFAULT, /* construct from basename */
     /*infoname*/        OPT_STRDEFAULT, /* construct from basename */
     /*sarname*/         OPT_STRDEFAULT, /* construct from basename */
     /*libname*/         OPT_STRDEFAULT, /* construct from LIBNAME */
     /*progname*/        OPT_STRDEFAULT, /* always comes from argv[0] */
+    /*hdrname*/         OPT_STRDEFAULT, /* {basename}_defs.h */
 };
 
 static void usage(void)
 {
     fprintf(stderr, "\n\
-usage: %s [-sdknvb] [-l language] [-p prefix] [-g disle] [infile [basename]]\n\
+usage: %s [-sdknvb] [-l language] [-p prefix] [-g dishle] [infile [basename]]\n\
     -s -d  Use single or double precision\n\
     -k -n  Use Kane's or Order(N) formulation\n\
        -v  Verbose: output roadmap, stats, etc.; -vv echos input file also\n\
        -b  Break up Dynamics file into multiple smaller files\n",
-#if defined(vms) || defined(_WIN32)
-    "sdfast"        /* the returned name is too ugly under VMS or WIN32 */
+#if defined(_WIN32)
+    "sdfast"        /* argv[0] is a full path under Windows */
 #else
     sdfast_opt.progname
 #endif
     );
 
     fprintf(stderr, "\
-       -l  Specify output language: fortran, c\n\
+       -l  Output language: c (default), fortran, or c++\n\
        -p  Specify prefix to be used for all generated external symbol names\n\
-       -g  1-4 letters to generate dyn,info,sar,lib or everything (def: dis)\n\
+       -g  Letters to generate: d dyn, i info, s sar, l lib, h header,\n\
+           e everything (default: dish)\n\
    infile  Input File name\n\
  basename  Base to use in forming output file names\n");
 
@@ -92,7 +99,6 @@ void parse_cmdline(int argc,
     sdfast_opt.precision   =        OPT_DEFAULT;
     sdfast_opt.verbose     =        0;
     sdfast_opt.breakup     =        0;
-    sdfast_opt.magic_no    =        0;
     sdfast_opt.lang        =        OPT_LANGDEFAULT;
     sdfast_opt.prefix      =        OPT_STRDEFAULT;
     sdfast_opt.infile      =        OPT_STRDEFAULT;
@@ -101,11 +107,14 @@ void parse_cmdline(int argc,
     sdfast_opt.geninfo     =        OPT_DEFAULT;
     sdfast_opt.gensar      =        OPT_DEFAULT;
     sdfast_opt.genlib      =        OPT_DEFAULT;
+    sdfast_opt.genhdr      =        OPT_DEFAULT;
     sdfast_opt.dynname     =        OPT_STRDEFAULT;
     sdfast_opt.infoname    =        OPT_STRDEFAULT;
     sdfast_opt.sarname     =        OPT_STRDEFAULT;
     sdfast_opt.libname     =        OPT_STRDEFAULT;
     sdfast_opt.progname    =    argv[0];
+    sdfast_opt.hdrname     =        OPT_STRDEFAULT;
+    genhdr_explicit        =        0;
 
     while (--argc) {
 
@@ -113,7 +122,7 @@ void parse_cmdline(int argc,
 
         if (*arg == OPT_CHAR) {
             /* an option letter follows */
-            while (ch = *++arg) {
+            while ((ch = *++arg)) {
                 switch (ch) {
                 case 's':
                     sdfast_opt.precision = OPT_SINGLE;
@@ -139,25 +148,6 @@ void parse_cmdline(int argc,
                     sdfast_opt.formulation = OPT_EXP2;
                     break;
 
-                case 'm': /* secret */
-                    if (arg[1])
-                        namep = arg + 1;
-                    else {
-                      if (argc > 1 && **(argv+1) != OPT_CHAR) {
-                          --argc;
-                          namep = *++argv;
-                      } else {
-                          /* No number is treated the same as -m0, that is,
-                           * no security.
-                           */
-                              sdfast_opt.magic_no = 0;
-                          goto nextArg;
-                      }
-                    }
-                    sscanf(namep, "%d", &sdfast_opt.magic_no);
-                    goto nextArg;
-                    /* break; */
-
                 case 'v':
                     sdfast_opt.verbose++;        /* 1 and 2 are recognized */
                     break;
@@ -174,20 +164,22 @@ void parse_cmdline(int argc,
                           --argc;
                           namep = *++argv;
                       } else {
-                          fprintf(stderr, "Language expected after -c\n");
+                          fprintf(stderr,
+                              "Language expected after -l: "
+                              "c, fortran, or c++\n");
                           usage();
                       }
                     }
                     if (!strcmp_ci("fortran", namep) || !strcmp_ci("f", namep)) 
                         sdfast_opt.lang = &FORTRAN_language;
-                    else if (!strcmp_ci("krc", namep))
-                        sdfast_opt.lang = &KRC_language;
                     else if (!strcmp_ci("ansic", namep) || !strcmp_ci("c", namep))
                         sdfast_opt.lang = &ANSIC_language;
                     else if (!strcmp_ci("cpp", namep) || !strcmp_ci("c++", namep))
                         sdfast_opt.lang = &Cpp_language;
                     else {
-                        fprintf(stderr, "Bad language specified\n");
+                        fprintf(stderr,
+                            "Bad language specified: "
+                            "c, fortran, or c++\n");
                         usage();
                     }
                     goto nextArg;
@@ -217,6 +209,8 @@ void parse_cmdline(int argc,
                     sdfast_opt.geninfo = 0;
                     sdfast_opt.gensar  = 0;
                     sdfast_opt.genlib  = 0;
+                    sdfast_opt.genhdr  = 0;
+                    genhdr_explicit    = 0;
                     if (arg[1])
                         namep = arg + 1;
                     else {
@@ -226,7 +220,7 @@ void parse_cmdline(int argc,
                       } else
                           namep = "";
                     }
-                    while (ch2 = *namep++) {
+                    while ((ch2 = *namep++)) {
                         switch (ch2) {
                         case 'd': case 'D':
                             sdfast_opt.gendyn  = 1; break;
@@ -236,13 +230,18 @@ void parse_cmdline(int argc,
                             sdfast_opt.gensar  = 1; break;
                         case 'l': case 'L':
                             sdfast_opt.genlib  = 1; break;
+                        case 'h': case 'H':
+                            sdfast_opt.genhdr  = 1;
+                            genhdr_explicit    = 1;
+                            break;
                         case 'e': case 'E':
                             sdfast_opt.gendyn = sdfast_opt.geninfo = 
-                            sdfast_opt.gensar = sdfast_opt.genlib = 1;
+                            sdfast_opt.gensar = sdfast_opt.genlib =
+                            sdfast_opt.genhdr = 1;
                             break;
                         default:
                             fprintf(stderr, 
-                                "Only d,i,s,l and e allowed after -g\n");
+                                "Only d,i,s,l,h and e allowed after -g\n");
                             usage();
                         }
                     }
@@ -255,7 +254,7 @@ void parse_cmdline(int argc,
                 case 'f':
                     if (!arg[1]) {
                         fprintf(stderr, 
-                            "d,i,s or l expected immediately after -f\n");
+                            "d,i,s,l or h expected immediately after -f\n");
                         exit(1);
                     }
                     switch (arg[1]) {
@@ -319,8 +318,25 @@ void parse_cmdline(int argc,
                           }
                         }
                         break;
+                    case 'h': case 'H':
+                        /* Secret filename override. Also turns the header on. */
+                        sdfast_opt.genhdr = 1;
+                        genhdr_explicit = 1;
+                        if (arg[2])
+                            sdfast_opt.hdrname = arg + 2;
+                        else {
+                          if (argc > 1 && **(argv+1) != OPT_CHAR) {
+                              --argc;
+                              sdfast_opt.hdrname = *++argv;
+                          } else {
+                              fprintf(stderr,
+                                  "Header file name expected after -fh\n");
+                              exit(1);
+                          }
+                        }
+                        break;
                     default:
-                        fprintf(stderr, "Only d,i,s, or l allowed after -f\n");
+                        fprintf(stderr, "Only d,i,s,l, or h allowed after -f\n");
                         exit(1);
                     }
                     goto nextArg;
@@ -352,72 +368,12 @@ void parse_cmdline(int argc,
      * verbosity to full blast.
      */
     if (sdfast_opt.infile == OPT_STRDEFAULT && 
-        (sdfast_opt.gendyn || sdfast_opt.geninfo || sdfast_opt.gensar))
+        (sdfast_opt.gendyn || sdfast_opt.geninfo || sdfast_opt.gensar
+         || sdfast_opt.genhdr))
         sdfast_opt.verbose = 2;
 
 /*XXX dump_options(stderr, "command line", &sdfast_opt); */
 }
-
-#ifdef notdef
-dump_options(FILE *F,
-             char *str,
-             options_t *opt)
-{
-    char tmp[100];
-
-    fprintf(F, "%s options:\n",str);
-    fprintf(F, "  progname=%s\n", opt->progname);
-    fprintf(F, "  formulation=%s\n", 
-      opt->formulation==OPT_DEFAULT?"use def":
-      opt->formulation==OPT_KANE?"kane":
-      opt->formulation==OPT_EXP?"experimental":
-      opt->formulation==OPT_ORDERN?"ordern": "???");
-    fprintf(F, "  precision=%s\n", 
-      opt->precision==OPT_DEFAULT?"use def":
-      opt->precision==OPT_SINGLE?"single":
-      opt->precision==OPT_DOUBLE?"double": "???");
-    sprintf(tmp, "%d", opt->verbose);
-    fprintf(F, "  verbose=%s\n",
-      opt->verbose==OPT_DEFAULT?"use def":tmp);
-    sprintf(tmp, "%d", opt->breakup);
-    fprintf(F, "  breakup=%s\n",
-      opt->breakup==OPT_DEFAULT?"use def":tmp);
-    if (opt->magic_no)
-        fprintf(F, "  magic=%d\n", opt->magic_no);
-    fprintf(F, "  language=%s\n", 
-      opt->lang==OPT_LANGDEFAULT?"use def":
-      opt->lang==&FORTRAN_language?"fortran":
-      opt->lang==&KRC_language?"k&r c":
-      opt->lang==&ANSIC_language?"ansi c":
-      opt->lang==&Cpp_language?"c++": "???");
-    fprintf(F, "  prefix=%s\n", 
-      opt->prefix==OPT_STRDEFAULT?"use def": opt->prefix);
-    fprintf(F, "  infile=%s\n", 
-      opt->infile==OPT_STRDEFAULT?"use def": opt->infile);
-    fprintf(F, "  basename=%s\n", 
-      opt->infile==OPT_STRDEFAULT?"use def": opt->basename);
-    sprintf(tmp, "%d", opt->gendyn);
-    fprintf(F, "  gendyn=%s\n",
-      opt->gendyn==OPT_DEFAULT?"use def":tmp);
-    sprintf(tmp, "%d", opt->geninfo);
-    fprintf(F, "  geninfo=%s\n",
-      opt->geninfo==OPT_DEFAULT?"use def":tmp);
-    sprintf(tmp, "%d", opt->gensar);
-    fprintf(F, "  gensar=%s\n",
-      opt->gensar==OPT_DEFAULT?"use def":tmp);
-    sprintf(tmp, "%d", opt->genlib);
-    fprintf(F, "  genlib=%s\n",
-      opt->genlib==OPT_DEFAULT?"use def":tmp);
-    fprintf(F, "  dynname=%s\n", 
-      opt->dynname==OPT_STRDEFAULT?"use def": opt->dynname);
-    fprintf(F, "  infoname=%s\n", 
-      opt->infoname==OPT_STRDEFAULT?"use def": opt->infoname);
-    fprintf(F, "  sarname=%s\n", 
-      opt->sarname==OPT_STRDEFAULT?"use def": opt->sarname);
-    fprintf(F, "  libname=%s\n", 
-      opt->libname==OPT_STRDEFAULT?"use def": opt->libname);
-}
-#endif
 
 /* GET_INPUTS
  *
@@ -436,6 +392,7 @@ GET_INPUTS(SystemInfo_t *sys)
     static char InfoFname[128];
     static char SarFname[128];
     static char LibFname[128];
+    static char HdrFname[128];
 
     /* If user supplied an input file name, or if we don't need to
      * see an input file (e.g. library generation only), we'll just
@@ -443,7 +400,7 @@ GET_INPUTS(SystemInfo_t *sys)
      */
 
     needinfile = !(sdfast_opt.gendyn==0 && sdfast_opt.geninfo==0 
-                   && sdfast_opt.gensar==0);
+                   && sdfast_opt.gensar==0 && sdfast_opt.genhdr==0);
     if (sdfast_opt.infile == OPT_STRDEFAULT && needinfile) {
         printf("System description file: ");
         READSTR(stdin, 127, InFname);
@@ -498,10 +455,28 @@ GET_INPUTS(SystemInfo_t *sys)
         sdfast_opt.gensar = sdfast_optdef.gensar;
     if (sdfast_opt.genlib == OPT_DEFAULT)
         sdfast_opt.genlib = sdfast_optdef.genlib;
+    if (sdfast_opt.genhdr == OPT_DEFAULT)
+        sdfast_opt.genhdr = sdfast_optdef.genhdr;
 
     if (!(sdfast_opt.gendyn || sdfast_opt.geninfo 
-          || sdfast_opt.gensar || sdfast_opt.genlib))
+          || sdfast_opt.gensar || sdfast_opt.genlib || sdfast_opt.genhdr))
         fprintf(stderr, "Warning: no output files will be generated\n");
+
+    /* h in the default dish set is quiet. An explicit h on Fortran, C++,
+     * or any other language without a model header is reported. h with
+     * no other output is an error, because nothing would be written. */
+    if (genhdr_explicit && sdfast_opt.genhdr &&
+        !(Lang->flags & LANG_MODEL_HEADER)) {
+        if (!(sdfast_opt.gendyn || sdfast_opt.geninfo ||
+              sdfast_opt.gensar || sdfast_opt.genlib)) {
+            fprintf(stderr,
+                "Error: no output files will be generated. "
+                "The header is written only for C.\n");
+            exit(1);
+        }
+        fprintf(stderr,
+            "Warning: the header is written only for C and was skipped.\n");
+    }
 
     /* Generate the output file names if needed.  
      */
@@ -518,11 +493,7 @@ GET_INPUTS(SystemInfo_t *sys)
         if (sdfast_opt.geninfo && sdfast_opt.infoname == OPT_STRDEFAULT) {
             genname(prompting,"Information","",sdfast_opt.basename, 
                     INFOSUF,
-#ifdef vms
-                    ".txt",
-#else
                     "",
-#endif
                     InfoFname);
             sdfast_opt.infoname = InfoFname;
         }
@@ -536,6 +507,18 @@ GET_INPUTS(SystemInfo_t *sys)
         genname(prompting,"Library",sdfast_opt.prefix,LIBNAME, "",
                 Lang->file_suffix,LibFname);
         sdfast_opt.libname = LibFname;
+    }
+    /* {basename}_defs.h when the header is requested. It is in the
+     * default set (dish); -gh and -ge request it explicitly. -fh
+     * overrides the path. Only languages with LANG_MODEL_HEADER
+     * emit it. */
+    if ((Lang->flags & LANG_MODEL_HEADER) &&
+        sdfast_opt.genhdr &&
+        sdfast_opt.basename &&
+        sdfast_opt.hdrname == OPT_STRDEFAULT) {
+        genname(prompting, "Header", "", sdfast_opt.basename,
+                "_defs", ".h", HdrFname);
+        sdfast_opt.hdrname = HdrFname;
     }
 
 /*XXX dump_options(stderr, "final", &sdfast_opt); */

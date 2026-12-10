@@ -17,22 +17,216 @@
 #include "sdfast.h"
 #include "sdfaprot.h"
 #include "sderror.h"
-#ifdef apollo
-#include <strings.h>
-extern char *strchr();
-extern char *strrchr();
-#else
+#include <locale.h>
+#include <stdarg.h>
 #include <string.h>
-#endif
-
-#ifdef ardent
-extern fprintf();
-#endif
 
 /* These declarations are for the fussy SGI compiler which
  * can't find these static routines otherwise.
  */
 static void adj_stats(opstats_t opstats[],  int which);
+static void forward_fprintf(FILE* fp, char* fmt, ...);
+static int open_defs_header(void);
+static void close_defs_header(int announce);
+static void include_defs(FILE* F);
+
+/* Leaf name of {basename}_defs.h, for #include in dyn/sar/aux. */
+static char defs_leaf[256];
+static char defs_guard[320];
+
+static void ident_upper(char* out, size_t n, const char* in)
+{
+    size_t i = 0;
+    int first = 1;
+
+    if (!in || !in[0])
+        in = "SD";
+    for (; *in && i + 1 < n; in++) {
+        unsigned char c = (unsigned char)*in;
+
+        if (c >= 'a' && c <= 'z')
+            c = (unsigned char)(c - 'a' + 'A');
+        else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+            c = '_';
+        if (first && c >= '0' && c <= '9') {
+            if (i + 2 >= n)
+                break;
+            out[i++] = '_';
+        }
+        first = 0;
+        out[i++] = (char)c;
+    }
+    out[i] = '\0';
+}
+
+static const char* path_leaf(const char* path)
+{
+    const char* leaf = path;
+    const char* p;
+
+    for (p = path; *p; p++) {
+        if (*p == '/' || *p == '\\' || *p == ':')
+            leaf = p + 1;
+    }
+    return leaf[0] ? leaf : path;
+}
+
+static void emit_size_defines(FILE* hdr, const char* pfx)
+{
+    fprintf(hdr,
+        "\n/* Model sizes. These are integer constant expressions, so user\n"
+        " * code can use them as array bounds.\n"
+        " *\n"
+        " * The macro prefix is the uppercased -p prefix (SD_NQ, or XX_NQ\n"
+        " * with -p xx). Two models in one program need distinct prefixes.\n"
+        " *\n"
+        " * NU is the number of rate coordinates (the sdinfo \"nu\" line),\n"
+        " * not the number of user constraints (NUSERC, sdinfo \"nuserc\").\n"
+        " */\n");
+    fprintf(hdr, "#define %s_NBOD %d\n", pfx, SysI.n);
+    fprintf(hdr, "#define %s_NJNT %d\n", pfx, SysI.nj);
+    fprintf(hdr, "#define %s_NDOF %d\n", pfx, SysI.s);
+    fprintf(hdr, "#define %s_NLOOP %d\n", pfx, SysI.nl);
+    fprintf(hdr, "#define %s_NLDOF %d\n", pfx, SysI.sl);
+    fprintf(hdr, "#define %s_NBALL %d\n", pfx, SysI.nb);
+    fprintf(hdr, "#define %s_NLBALL %d\n", pfx, SysI.nlb);
+    fprintf(hdr, "#define %s_NQ %d\n", pfx, SysI.nq);
+    fprintf(hdr, "#define %s_NU %d\n", pfx, SysI.s);
+    fprintf(hdr, "#define %s_NLQ %d\n", pfx, SysI.nlq);
+    fprintf(hdr, "#define %s_NLU %d\n", pfx, SysI.sl);
+    fprintf(hdr, "#define %s_NC %d\n", pfx, SysI.nc);
+    fprintf(hdr, "#define %s_NLC %d\n", pfx, SysI.nlc);
+    fprintf(hdr, "#define %s_NXC %d\n", pfx, SysI.nxc);
+    fprintf(hdr, "#define %s_NPRESC %d\n", pfx, SysI.np);
+    fprintf(hdr, "#define %s_NUSERC %d\n", pfx, SysI.nu);
+}
+
+/* User routines this model calls. Types follow the calls
+ * (VT_REAL / %t), so -s uses float and the default stays double. */
+static void emit_user_prototypes(FILE* hdr)
+{
+    const char* unk = Lang->unknown_len;
+
+    declare_proc(hdr, DECL_FORWARD, "uforce",
+      VT_REAL, "t",
+      VT_SARRAY, "q", unk, NULL,
+      VT_SARRAY, "u", unk, NULL,
+      0);
+    if (SysI.np)
+        declare_proc(hdr, DECL_FORWARD, "umotion",
+          VT_REAL, "t",
+          VT_SARRAY, "q", unk, NULL,
+          VT_SARRAY, "u", unk, NULL,
+          0);
+    if (SysI.nu) {
+        declare_proc(hdr, DECL_FORWARD, "uperr",
+          VT_REAL, "t",
+          VT_SARRAY, "q", unk, NULL,
+          VT_SARRAY, "errs", unk, NULL,
+          0);
+        declare_proc(hdr, DECL_FORWARD, "uverr",
+          VT_REAL, "t",
+          VT_SARRAY, "q", unk, NULL,
+          VT_SARRAY, "u", unk, NULL,
+          VT_SARRAY, "errs", unk, NULL,
+          0);
+        declare_proc(hdr, DECL_FORWARD, "uconsfrc",
+          VT_REAL, "t",
+          VT_SARRAY, "q", unk, NULL,
+          VT_SARRAY, "u", unk, NULL,
+          VT_SARRAY, "mults", unk, NULL,
+          0);
+        declare_proc(hdr, DECL_FORWARD, "uaerr",
+          VT_REAL, "t",
+          VT_SARRAY, "q", unk, NULL,
+          VT_SARRAY, "u", unk, NULL,
+          VT_SARRAY, "udot", unk, NULL,
+          VT_SARRAY, "errs", unk, NULL,
+          0);
+    }
+}
+
+static int open_defs_header(void)
+{
+    FILE* hdr;
+    char pfx[64];
+    char base_id[64];
+    const char* prefix = sdfast_opt.prefix ? sdfast_opt.prefix : "sd";
+    const char* base = sdfast_opt.basename ? sdfast_opt.basename : "model";
+
+    if (openw(&hdr, sdfast_opt.hdrname))
+        return 1;
+    ident_upper(pfx, sizeof pfx, prefix);
+    ident_upper(base_id, sizeof base_id, base);
+    snprintf(defs_guard, sizeof defs_guard, "SDFAST_%s_%s_DEFS_H", pfx, base_id);
+    strncpy(defs_leaf, path_leaf(sdfast_opt.hdrname), sizeof defs_leaf - 1);
+    defs_leaf[sizeof defs_leaf - 1] = '\0';
+
+    fprintf(hdr, "#ifndef %s\n#define %s\n", defs_guard, defs_guard);
+    fprintf(hdr, "/*\n");
+    PRINT_SUBR_STAMP(hdr);
+    fprintf(hdr,
+        "Public declarations for this model. This is the header to include\n"
+        "from user code. Single-precision (-s) prototypes use float.\n"
+        "*/\n");
+    fprintf(hdr, "#include <stdio.h>\n");
+    fprintf(hdr, "#ifdef __cplusplus\nextern \"C\" {\n#endif\n");
+    emit_size_defines(hdr, pfx);
+
+    /* Library prototypes come from the same declare_proc lists as the
+     * definitions. Bodies are skipped so the calculator state is unchanged.
+     * Every public library routine is declared, whether or not this model
+     * calls it. The library file itself includes no header. */
+    efprintf_reset_state();
+    model_header = NULL;
+    proto_only = 1;
+    PRINT_SDPRERRMSG(hdr);
+    PRINT_ERRSTUFF(hdr);
+    PRINT_SDLDUSLV(hdr);
+    PRINT_SDQRSLV(hdr);
+    PRINT_SDLSSLV(hdr);
+    PRINT_SDROOT(hdr);
+    PRINT_SDINTEG(hdr);
+    PRINT_SDDC2ANG(hdr);
+    PRINT_SDDC2QUAT(hdr);
+    PRINT_SDANG2DC(hdr);
+    PRINT_SDQUAT2DC(hdr);
+    PRINT_VECSUBS(hdr);
+    PRINT_SDSERIALNO(hdr);
+    proto_only = 0;
+    efprintf_reset_state();
+    emit_user_prototypes(hdr);
+    efprintf_reset_state();
+    model_header = hdr;
+    return 0;
+}
+
+static void close_defs_header(int announce)
+{
+    proto_only = 0;
+    if (!model_header)
+        return;
+    fprintf(model_header, "#ifdef __cplusplus\n}\n#endif\n#endif /* %s */\n",
+            defs_guard);
+    CLOSE_FILE(model_header);
+    model_header = NULL;
+    efprintf_reset_state();
+    if (announce && sdfast_opt.verbose)
+        printf("Header File %s generated.\n", sdfast_opt.hdrname);
+}
+
+static void include_defs(FILE* F)
+{
+    if (defs_leaf[0])
+        fprintf(F, "#include \"%s\"\n", defs_leaf);
+}
+
+/* Lang->diag_preamble is empty except for languages that suppress
+ * unused-name warnings in generated sources. Not written to a header. */
+static void emit_diag_preamble(FILE* F)
+{
+    efprintf(F, "%s", Lang->diag_preamble);
+}
 
 /* Location of opcount stats for each routine. */
 #define SDSTATE      0
@@ -70,6 +264,12 @@ static void adj_stats(opstats_t opstats[],  int which);
 
 int main(int argc, char *argv[])
 {
+    /* Numeric literals in generated files must use '.' even when the
+     * process locale uses a comma. Only LC_NUMERIC is pinned; ctime
+     * stamps are unchanged.
+     */
+    setlocale(LC_NUMERIC, "C");
+
     string32 DateTime;
     opstats_t opstats[NUM_OP_COUNTS];
     FILE *dynF, *infoF, *libF, *sarF, *F;
@@ -88,12 +288,6 @@ int main(int argc, char *argv[])
     /* Remember start time of day to use as a stamp in _sar and _dyn to
        verify that both were generated at the same time. */
     gGenerateTime = GETNUMTIME();
-
-    /* We use this to quietly determine that a user is trying to get around */
-    /* the expiration date.                                                 */
-    /* If s/he tries to trick us, this will still be nil after calling      */
-    /* PRODUCE_EQUATIONS.                                                   */
-    UtoQexpr = NULL;
 
     /* Zero out all op counts, just to be sure. */
     for (i=0; i<NUM_OP_COUNTS; i++)
@@ -197,12 +391,19 @@ int main(int argc, char *argv[])
             printf("Information File %s generated.\n", sdfast_opt.infoname);
     }
 
+    /* {basename}_defs.h for languages that have one. Open it before
+     * dyn/sar so their definitions are mirrored into it. */
+    if ((Lang->flags & LANG_MODEL_HEADER) && sdfast_opt.genhdr) {
+        if (open_defs_header()) {
+            exitstat = EXIT_FILEERR;
+            goto error_return;
+        }
+    }
+
     /* The Dynamics File (SDINIT, SDSTATE, SDLHS, SDRHS, SDDERIV, ...) */
 
-    if (!sdfast_opt.gendyn) {
-        UtoQexpr = SCALAR_ONE();        /* don't do additional security check */
+    if (!sdfast_opt.gendyn)
         goto dynDone;
-    }
 
     if (openw(&dynF, sdfast_opt.dynname)) {
         exitstat = EXIT_FILEERR;
@@ -222,6 +423,8 @@ int main(int argc, char *argv[])
         efprintf(dynF,"#include <math.h>\n");
         efprintf(dynF,"#include <stdio.h>\n");
     }
+    include_defs(dynF);
+    emit_diag_preamble(dynF);
 
     DECLARE_GLOBALS(dynF, 1/*generate initializations*/);
 
@@ -444,7 +647,7 @@ Equation complexity:\n\
         if (!sdfast_opt.verbose)
             break;
         F = stdout;
-        prfunc = (void(*)(FILE *, char *, ...))fprintf;
+        prfunc = forward_fprintf;
     }
 
     CLOSE_FILE(dynF);
@@ -464,6 +667,8 @@ Equation complexity:\n\
         efprintf(sarF, "%}");
         if (Lang->flags & LANG_C_FAMILY)
             efprintf(sarF,"#include <math.h>\n");
+        include_defs(sarF);
+        emit_diag_preamble(sarF);
 
         PRINT_SDPOSFUNC(sarF);
         PRINT_SDANAL(sarF);
@@ -472,6 +677,10 @@ Equation complexity:\n\
             printf("Simplified Analysis File %s generated.\n", 
                    sdfast_opt.sarname);
     }
+
+    /* Finish the model header before the library file. lib.c includes
+     * nothing: its prototypes already live in the model header. */
+    close_defs_header(1);
 
     /* The Library File (sdlduslv, sdroot, ...) */
     if (sdfast_opt.genlib) {
@@ -487,6 +696,7 @@ Equation complexity:\n\
             efprintf(libF,"#include <math.h>\n");
             efprintf(libF,"#include <stdio.h>\n");
         }
+        emit_diag_preamble(libF);
 
         DECLARE_LIB_GLOBALS(libF);
 
@@ -512,59 +722,28 @@ Equation complexity:\n\
             printf("Library File %s generated.\n", sdfast_opt.libname);
     }
 
-#ifdef APPLIED_MOTION
     FREE_SYSTEM(&SysI);
-    return EXIT_SUCCESS;
-#else
-    if (UtoQexpr) {
-        FREE_SYSTEM(&SysI);
-        exit(EXIT_SUCCESS);
-    }
-
-    /* Failed second security check. */
-
-    fprintf(stderr, "\
-                *** YOU HAVE BEEN CAUGHT ***\n\
-It is a felony to attempt to subvert the expiration date on this\n\
-program.  If you continue, Symbolic Dynamics will prosecute\n\
-you to the fullest extent possible.  To obtain a runnable version\n\
-of SD/FAST, contact Symbolic Dynamics Customer Support by email\n\
-at support@symdyn.com, telephone +1 650 960-1532, fax +1 650 960-0338\n\
-or send mail to Symbolic Dynamics, Inc., 561 Bush Street,\n\
-Mountain View, CA 94041.  In the long run, the cost will\n\
-be much lower for you if you purchase or lease a new version than\n\
-if you try to steal one.\n");
-    exitstat = EXIT_KEYPROBLEM;
-    goto error_return;
-#endif
+    exit(EXIT_SUCCESS);
 
     /* If we branch to here, we have an exit or return status in
      * exitstat, and we have space allocated in SysI that must be
      * freed.
      */
   error_return:
+    close_defs_header(0);
     FREE_SYSTEM(&SysI);
-#ifdef APPLIED_MOTION
-    return exitstat;
-#else
     exit(exitstat);
-    return 0;
-#endif
 }
 
-/* If we're building the standalone version of SD/FAST, use a
- * stub for this routine rather than the real thing, which carries
- * along a lot of baggage.  Also, the heartbeat routine will look
- * at am_debug to decide what to say; that won't be present in the
- * standalone setup either.
- */
-#if defined(_WIN32) && !defined(APPLIED_MOTION)
-int am_debug;
-
-void EX2UI_heartbeat(void)
+/* fprintf returns int; the stats printer is void. */
+static void forward_fprintf(FILE* fp, char* fmt, ...)
 {
+    va_list ap;
+
+    va_start(ap, fmt);
+    vfprintf(fp, fmt, ap);
+    va_end(ap);
 }
-#endif
 
 /* auxnoname
  *
@@ -600,7 +779,7 @@ void auxnoname(int auxno,
     } else
         p = &auxname[oldlen];
     sprintf(num, "%02d", auxno);
-    strncpy(p, num, 2);
+    memcpy(p, num, 2);
     auxname[oldlen+2] = '\0';
 }
 
@@ -623,13 +802,15 @@ openaux(FILE **dynbF,
 
     auxnoname(auxno, dynname, 200, numnm);
 
-    if (st = openw(dynbF, numnm))
+    if ((st = openw(dynbF, numnm)))
         return st;
 
     if (Lang->flags & LANG_C_FAMILY) {
         efprintf(*dynbF,"#include <math.h>\n");
         efprintf(*dynbF,"#include <stdio.h>\n");
     }
+    include_defs(*dynbF);
+    emit_diag_preamble(*dynbF);
 
     DECLARE_GLOBALS(*dynbF, 0/*no initializations*/);
 
@@ -734,95 +915,3 @@ adj_stats(opstats_t opstats[],
        opstats[which].ndovpk    * opstats[SDDOVPK].nassign +
        opstats[which].nfulltrq  * opstats[SDFULLTRQ].nassign;
 }
-
-#ifdef APPLIED_MOTION
-extern time_t time();
-static time_t last_intrchk;
-
-void
-sd_init_intrchk(void)
-{
-    last_intrchk = (time_t)0;
-}
-
-void
-sd_check_for_interrupt(void)
-{
-    time_t        now;
-
-    (void)time(&now);
-
-    if (now < last_intrchk + SD_INTRCHK_RATE) 
-        return;
-
-    if (mm_checkintr())
-        longjmp(sdfast_intr, 1);
-
-    (void)time(&last_intrchk);
-}
-#else
-/* This stub will be called even when we're not in APPLIED_MOTION,
- * but we won't ever interrupt in that case.
- */
-void
-sd_check_for_interrupt(void)
-{
-}
-#endif
-
-#ifdef NOTDEF
-void
-dump_opstats(opstats_t opstats[],
-             int which)
-{
-    opstats_t *op = &opstats[which];
-
-    printf("nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    printf("nldubsl=%d nldubsd=%d nmfrc=%d nlhs=%d nrhs=%d\n",
-        op->nldubsl,op->nldubsd,op->nmfrc,op->nlhs,op->nrhs);
-    printf("nfs0=%d nfsmult=%d nfsfull=%d nqrdcomp=%d nqrbslv=%d ndoww=%d\n",
-        op->nfs0,op->nfsmult,op->nfsfull,op->nqrdcomp,op->nqrbslv,op->ndoww);
-
-    
-    op = &opstats[SDLDUBSL];
-    printf("ldubsl: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDLDUBSD];
-    printf("ldubsd: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDMFRC];
-    printf("mfrc: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDLHS];
-    printf("lhs: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDRHS];
-    printf("rhs: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDFS0];
-    printf("fs0: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDFSMULT];
-    printf("fsmult: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDFSFULL];
-    printf("fsfull: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDQRDCOMP];
-    printf("qrdcomp: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDQRBSLV];
-    printf("qrbslv: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDDOWW];
-    printf("doww: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDUDOT0];
-    printf("udot0: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-    op = &opstats[SDUDOTM];
-    printf("udotm: nadd=%d nmul=%d ndiv=%d nassign=%d\n",
-        op->nadd,op->nmul,op->ndiv,op->nassign);
-}
-#endif

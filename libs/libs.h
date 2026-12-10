@@ -686,19 +686,11 @@ typedef struct {
 
 /* Command line option stuff. */
 
-#if defined(unix) || defined(__APPLE__) || defined(vms)
+/* The same names on every platform. */
 #define DYNSUF          "_dyn"
 #define INFOSUF         "_info"
 #define SARSUF          "_sar"
 #define LIBNAME         "lib"  /* must add prefix (e.g. sdlib) */
-#endif
-
-#ifdef _WIN32
-#define DYNSUF          "_d"
-#define INFOSUF         "_i"
-#define SARSUF          "_s"
-#define LIBNAME         "lib"  /* must add prefix (e.g. sdlib) */
-#endif
 
 #define OPT_DEFAULT     -1     /* means `use default for this option' */
 #define OPT_STRDEFAULT  ((char *)0)
@@ -720,7 +712,6 @@ typedef struct {
     int              precision;   /* single or double */
     int              verbose;     /* 0, 1, or 2 */
     int              breakup;     /* break up dyn file into multiple files? */
-    int              magic_no;    /* magic number for security (0 if none) */
     struct language* lang;        /* C, FORTRAN */
     char*            prefix;      /* external symbol prefix */
     char*            infile;      /* Input File name */
@@ -729,11 +720,13 @@ typedef struct {
     int              geninfo;     /* generate Information File? */
     int              gensar;      /* generate Simplified Analysis File? */
     int              genlib;      /* generate Library File? */
+    int              genhdr;      /* generate {basename}_defs.h? (default) */
     char*            dynname;     /* special name for Dynamics File */
     char*            infoname;    /* special name for Info File */
     char*            sarname;     /* special name for Simplified Analysis File */
     char*            libname;     /* special name for Library File */
     char*            progname;    /* e.g. `sdfast' */
+    char*            hdrname;     /* ANSI C {basename}_defs.h, or -fh */
 } options_t;
 
 extern options_t sdfast_opt;

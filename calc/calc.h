@@ -26,6 +26,16 @@
 #define cVeryClose 1e-15        /* used to see if a constant is "equal" to
                                    a particular numerical value */
 
+/* Model header for languages that set LANG_MODEL_HEADER.
+ * declare_proc copies a prototype here when the file is open.
+ * proto_only makes declare_proc emit a forward declaration and tells
+ * library printers to skip the function body. */
+extern FILE* model_header;
+extern int proto_only;
+extern int lexlev;
+
+void efprintf_reset_state(void);
+
 #define cMaxDim 1000000
 #define cMaxNumIndices 4
 
@@ -205,12 +215,6 @@ struct tExprNode {
             scalar uScalarValue;
         } ScalarConstNode;
         struct {
-            struct tExprNode *uArray1dValue[1];
-        } Array1dNode;
-        struct {
-            struct tExprNode *uArray2dValue[1];
-        } Array2dNode;
-        struct {
             pSym uVarRef;
             long uAssignCountE;  /* should match in symbol */
             Index_t uNumIndices;
@@ -226,6 +230,15 @@ struct tExprNode {
             pExpr uFunc2CallParm2;
         } Function2CallNode;
     } un;
+    /* Element storage for cArray1dNode and cArray2dNode. A C17 flexible
+     * array member has to be the last member of a structure, and a union
+     * that contains one cannot itself be a member of a structure, so this
+     * cannot live in un. Both shapes already share one pointer tail
+     * (a matrix is walked through Array1dValue), and the tail is allocated
+     * only for array nodes. Other kinds are allocated through the end of
+     * their own union member and do not touch this array.
+     */
+    struct tExprNode* uArrayValue[];
 };
 #define UnOp un.UnaryOperatorNode.uUnOp
 #define Opnd un.UnaryOperatorNode.uOpnd
@@ -237,8 +250,8 @@ struct tExprNode {
 #define SecondOpnd un.TernaryOperatorNode.uSecondOpnd
 #define ThirdOpnd un.TernaryOperatorNode.uThirdOpnd
 #define ScalarValue un.ScalarConstNode.uScalarValue
-#define Array1dValue un.Array1dNode.uArray1dValue
-#define Array2dValue un.Array2dNode.uArray2dValue
+#define Array1dValue uArrayValue
+#define Array2dValue uArrayValue
 #define VarRef un.VarRefNode.uVarRef
 #define AssignCountE un.VarRefNode.uAssignCountE
 #define NumIndices un.VarRefNode.uNumIndices
@@ -284,42 +297,6 @@ typedef struct packedvar_s {
     struct packedvar_s *pv_next;      /* next allocated packedvar */
 } packedvar_t;
 
-
-#if 0
-/* external function declarations */
-
-pExpr ADD(), APPLYBIN_OP(), B1(), B2(), B3(), BIN_OP(), CONST_PART(),
-  COPY_EXPR(), CROSS(), DERIV(), DOT(), DO_ADD(), DO_DVD(),
-  DO_MUL(), DO_SUB(), DVD(), EVAL(), INDX(), INDX11(), INDX12(), INDX2(),
-  INDX21(), INDX22(), INUSE(), LIMIT_EXPR(), MAKE_EXPR_LIKE(), MAKE_ZERO(),
-  MAKE_ZERO_LIKE(), MAT(), MATMUL(), MATRIX_IDENT(), MATRIX_ZERO(), MUL(),
-  NEG(), NEWX(), NEW_1dARRAY(), NEW_2dARRAY(), NEW_MATX(), NEW_VECX(),
-  OTHER_PART(), OUTER(), PERM(), SC(), SCALAR_ONE(), SCALAR_ZERO(), TER_OP(),
-  SUB(), TILDA(), TRANSPOSE(), UNUSE(), UN_OP(), USEXIF(), VAL(), VAL1(),
-  VAL2(), VEC(), VECTOR_ZERO(), VREF(), VREF1(), VREF2(), CALL_FUNC(),
-  REMOVE_QUES();
-#if defined(RALPHA)
-#undef ABS
-#endif
-pExpr SINE(),COSINE(),ASINE(),ACOSN(),ABS(),SQRTT(),ATANG2();
-pExpr AND(),OR(),NOT(),EQUAL(),NOTEQUAL(),LESSTHAN(),GREATERTHAN(),
-      LESSOREQ(),GREATEROREQ(),NEARTO(),QUES(),QUESDVD();
-pSym newsym();
-long ADDOPS_USED(), ASGOPS_USED(), BYTES_USED(), DIVOPS_USED(), EXPR_COST(),
-  MULOPS_USED();
-Index_t LEN1d(), LEN2d();
-enum tExprOrder ORDER();
-char *PRINTNAME();
-
-int fprintfcnt(FILE *stream, char *fmt, ...);
-void eprintf(char *fmt, ...), efprintf(FILE *F, char *fmt, ...);
-char *esprintf(char *ostr, char *fmt, ...);
-
-double NUMVAL();
-int IFTHEN(),IFELSE();
-void IFEND();
-
-#endif
 
 /* Handy defines for use with CLEANVAR */
 #define CL_FLUSHCOMPLEX  0        /* flush out complicated stuff only */
